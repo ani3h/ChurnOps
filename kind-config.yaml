@@ -1,0 +1,10 @@
+# kind cluster config — exposes NodePort 30080 on localhost so you can
+# curl http://localhost:30080/health from the host machine.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080   # matches values.yaml service.nodePort
+        hostPort: 30080
+        protocol: TCP

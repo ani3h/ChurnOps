@@ -1,0 +1,6 @@
+apiVersion: v2
+name: churnops
+description: Helm chart for the ChurnOps churn prediction service
+version: 0.1.0
+appVersion: "0.1.0"
+type: application

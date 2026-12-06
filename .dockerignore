@@ -1,0 +1,46 @@
+# Version control
+.git/
+.gitignore
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Data (large; not needed in image)
+data/
+
+# MLflow runs
+mlruns/
+
+# Test / lint caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+tests/
+
+# CI/CD and K8s (not needed in image)
+.github/
+helm/
+scripts/
+kind-config.yaml
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+
+# Docs
+*.md
+LICENSE

@@ -3,6 +3,11 @@
 /models/
 /mlruns/
 
+# The models/ directory itself must exist in a fresh clone: the Dockerfile does
+# `COPY ${MODEL_DIR}/ ./models/` and Docker has no conditional COPY, so an
+# absent models/ fails the build. Keep the directory, keep ignoring its contents.
+!/models/.gitkeep
+
 # --- Python ---
 __pycache__/
 *.py[cod]
@@ -33,6 +38,10 @@ htmlcov/
 # --- Secrets / local config ---
 .env
 .env.*
+
+# --- Kubernetes / local cluster scratch ---
+kubeconfig
+*.kubeconfig
 
 # --- OS / editor ---
 .DS_Store

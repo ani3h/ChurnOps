@@ -17,7 +17,10 @@ src/churn/          Training code
   train.py          train, evaluate, save model.joblib + metrics.json
 tests/              pytest suite (synthetic data only, never the real CSV)
 data/               (git-ignored) put telco_churn.csv here
-models/             (git-ignored) training output
+models/             (git-ignored) training output; .gitkeep keeps the dir in VCS
+helm/churnops/      Helm chart for Kubernetes deployment
+scripts/            Cluster setup, containerised training, deploy automation
+.github/workflows/  CI/CD pipeline (GitHub Actions)
 ```
 
 ## Local setup
@@ -86,6 +89,42 @@ pytest
 
 The tests build a small synthetic Telco-shaped dataset, so they run without `data/telco_churn.csv`
 (and therefore in CI).
+
+## Deploy
+
+See [DEPLOY.md](DEPLOY.md) for the full deployment guide. Quickstart:
+
+```bash
+# Prerequisites: docker, kind, kubectl, helm
+
+# 1. Create the local Kubernetes cluster
+bash scripts/setup_cluster.sh
+
+# 2. Train the model inside the container image (no local venv needed).
+#    Add --sample to smoke-test without data/telco_churn.csv.
+bash scripts/train.sh
+
+# 3. Build the image with the model baked in and deploy
+bash scripts/deploy.sh
+
+# 4. Verify
+curl http://localhost:30080/health
+curl -X POST http://localhost:30080/predict -H 'content-type: application/json' -d '{
+  "SeniorCitizen": 0, "tenure": 5, "MonthlyCharges": 70.35, "TotalCharges": 351.75,
+  "gender": "Female", "Partner": "No", "Dependents": "No", "PhoneService": "Yes",
+  "MultipleLines": "No", "InternetService": "Fiber optic", "OnlineSecurity": "No",
+  "OnlineBackup": "No", "DeviceProtection": "No", "TechSupport": "No", "StreamingTV": "No",
+  "StreamingMovies": "No", "Contract": "Month-to-month", "PaperlessBilling": "Yes",
+  "PaymentMethod": "Electronic check"
+}'
+```
+
+### Docker only (no K8s)
+
+```bash
+docker build -t churnops .
+docker run -p 8000:8000 -v "$(pwd)/models:/app/models" churnops
+```
 
 ## Interface contract
 
