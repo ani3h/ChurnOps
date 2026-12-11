@@ -1,0 +1,80 @@
+# Unit tests for alerts.yml. Run with:
+#   docker run --rm --entrypoint promtool -v "$PWD/monitoring/prometheus:/p" -w /p prom/prometheus:v3.5.0 test rules alerts_test.yml
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+
+tests:
+  # Target scraped fine for 3 minutes, then vanishes (pods scaled to 0).
+  - interval: 1m
+    input_series:
+      - series: 'up{job="churnops-churnops", instance="10.244.0.7:8000"}'
+        values: "1 1 1 stale"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ChurnOpsDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ChurnOpsDown
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: No ChurnOps instance is up
+              description: >-
+                Prometheus has had no successfully scraped ChurnOps target for over a minute
+                (pods down or scaled to zero, or /metrics failing).
+
+  # One hour at 30% churn predictions, then traffic switches to 90% churn.
+  - interval: 1m
+    input_series:
+      - series: 'churnops_predictions_total{predicted_class="churn"}'
+        values: "0+3x60 180+27x30"
+      - series: 'churnops_predictions_total{predicted_class="no_churn"}'
+        values: "0+7x60 420+3x30"
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: ChurnOpsPredictionRateShift
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: ChurnOpsPredictionRateShift
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: Churn-prediction rate is 30.77% away from its 6h baseline
+              description: >-
+                The share of customers predicted to churn over the last 10 minutes differs from the
+                6-hour baseline by more than 20 percentage points. Check for input drift or a
+                recently promoted model (churnops_model_version).
+
+  # p95 latency around 1s for 10 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'churnops_http_request_duration_seconds_bucket{method="POST", path="/predict", le="0.5"}'
+        values: "0x10"
+      - series: 'churnops_http_request_duration_seconds_bucket{method="POST", path="/predict", le="1.0"}'
+        values: "0+60x10"
+      - series: 'churnops_http_request_duration_seconds_bucket{method="POST", path="/predict", le="+Inf"}'
+        values: "0+60x10"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ChurnOpsHighLatencyP95
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: /predict p95 latency is 975ms
+              description: The 95th percentile of /predict latency has been above 500ms for 5 minutes.
+
+  # 10% of requests fail with 500.
+  - interval: 1m
+    input_series:
+      - series: 'churnops_http_requests_total{method="POST", path="/predict", status="200"}'
+        values: "0+54x10"
+      - series: 'churnops_http_requests_total{method="POST", path="/predict", status="500"}'
+        values: "0+6x10"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ChurnOpsHighErrorRate
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: 10% of ChurnOps requests are failing with 5xx
+              description: More than 5% of requests returned a server error over the last 5 minutes.

@@ -1,0 +1,90 @@
+# ChurnOps alert rules, in plain Prometheus rule-file format.
+#
+# One source for both environments:
+#   * docker compose: prometheus.yml loads this file directly
+#   * Kubernetes:     scripts/setup_monitoring.sh wraps it in a PrometheusRule resource, which
+#                     kube-prometheus-stack's Prometheus picks up
+#
+# Check syntax with:
+#   docker run --rm --entrypoint promtool -v "$PWD/monitoring/prometheus:/p" prom/prometheus:v3.5.0 check rules /p/alerts.yml
+groups:
+  - name: churnops.availability
+    rules:
+      # absent(... == 1) rather than up == 0: it also fires when the target disappears
+      # entirely (pods scaled to 0, Service gone), where up == 0 would never be evaluated.
+      - alert: ChurnOpsDown
+        expr: absent(up{job=~".*churnops.*"} == 1)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: No ChurnOps instance is up
+          description: >-
+            Prometheus has had no successfully scraped ChurnOps target for over a minute
+            (pods down or scaled to zero, or /metrics failing).
+
+      - alert: ChurnOpsModelNotLoaded
+        expr: max(churnops_model_info{source="none"}) == 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: ChurnOps is running without a model
+          description: >-
+            Neither the MLflow registry nor MODEL_PATH produced a model, so /predict returns 503
+            and the pod never becomes Ready. Check the pod logs for the path / registry it tried.
+
+  - name: churnops.performance
+    rules:
+      - alert: ChurnOpsHighLatencyP95
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(churnops_http_request_duration_seconds_bucket{path="/predict"}[5m]))
+          ) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: /predict p95 latency is {{ $value | humanizeDuration }}
+          description: The 95th percentile of /predict latency has been above 500ms for 5 minutes.
+
+      - alert: ChurnOpsHighErrorRate
+        expr: |
+          sum(rate(churnops_http_requests_total{status=~"5.."}[5m]))
+            /
+          sum(rate(churnops_http_requests_total[5m]))
+          > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: '{{ $value | humanizePercentage }} of ChurnOps requests are failing with 5xx'
+          description: More than 5% of requests returned a server error over the last 5 minutes.
+
+  - name: churnops.model
+    rules:
+      # Share of predictions that are "churn" over the last 10 minutes vs the last 6 hours.
+      # A sudden jump either way usually means the input distribution changed (data drift, an
+      # upstream bug sending defaults) or a newly promoted model behaves differently.
+      - record: churnops:churn_prediction_ratio:10m
+        expr: |
+          sum(rate(churnops_predictions_total{predicted_class="churn"}[10m]))
+            / sum(rate(churnops_predictions_total[10m]))
+      - record: churnops:churn_prediction_ratio:6h
+        expr: |
+          sum(rate(churnops_predictions_total{predicted_class="churn"}[6h]))
+            / sum(rate(churnops_predictions_total[6h]))
+
+      - alert: ChurnOpsPredictionRateShift
+        expr: |
+          abs(churnops:churn_prediction_ratio:10m - churnops:churn_prediction_ratio:6h) > 0.2
+            and on() sum(increase(churnops_predictions_total[10m])) > 30
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Churn-prediction rate is {{ $value | humanizePercentage }} away from its 6h baseline
+          description: >-
+            The share of customers predicted to churn over the last 10 minutes differs from the
+            6-hour baseline by more than 20 percentage points. Check for input drift or a
+            recently promoted model (churnops_model_version).

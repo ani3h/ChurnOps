@@ -1,0 +1,43 @@
+# kube-prometheus-stack values for the local kind cluster.
+#
+#   helm upgrade --install kube-prometheus-stack prometheus-community/kube-prometheus-stack \
+#     -n monitoring --create-namespace -f monitoring/k8s/kube-prometheus-stack-values.yaml
+#
+# (scripts/setup_monitoring.sh does this plus the ServiceMonitor, rules and dashboard.)
+
+prometheus:
+  prometheusSpec:
+    # Pick up ServiceMonitors / PrometheusRules from any namespace regardless of their labels,
+    # so the churnops ones in "default" are found without matching the release label.
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    retention: 2d
+    resources:
+      requests: { cpu: 100m, memory: 400Mi }
+
+grafana:
+  # Sidecar loads any ConfigMap labelled grafana_dashboard=1 as a dashboard.
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+  defaultDashboardsTimezone: browser
+
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests: { cpu: 10m, memory: 50Mi }
+
+# kind runs the control plane as static pods whose metrics endpoints are not exposed, so these
+# targets would show as down and fire alerts that have nothing to do with ChurnOps.
+kubeEtcd:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false

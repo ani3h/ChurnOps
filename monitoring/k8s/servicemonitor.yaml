@@ -1,0 +1,23 @@
+# Tells kube-prometheus-stack's Prometheus to scrape the ChurnOps Service.
+# Selects the chart's Service by its app.kubernetes.io/name label and scrapes the port named
+# "http" (helm/churnops/templates/service.yaml names it that for exactly this purpose).
+#
+#   kubectl apply -f monitoring/k8s/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: churnops
+  namespace: default # where scripts/deploy.sh installs the churnops release
+  labels:
+    app.kubernetes.io/name: churnops
+    release: kube-prometheus-stack # matched by the stack's default selector
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: churnops
+  namespaceSelector:
+    matchNames: [default]
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
