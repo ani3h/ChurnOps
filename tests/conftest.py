@@ -78,6 +78,13 @@ def make_telco_frame(n: int = N_ROWS, seed: int = 0) -> pd.DataFrame:
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_mlflow_env(monkeypatch):
+    """Keep a developer's MLFLOW_* settings from turning tests into registry calls."""
+    for var in ("MLFLOW_TRACKING_URI", "MLFLOW_MODEL_NAME", "MLFLOW_MODEL_STAGE"):
+        monkeypatch.delenv(var, raising=False)
+
+
 @pytest.fixture(scope="session")
 def raw_df() -> pd.DataFrame:
     return make_telco_frame()
