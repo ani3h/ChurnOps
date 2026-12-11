@@ -21,9 +21,11 @@ service:
 # Environment variables passed to the container
 env:
   MODEL_PATH: /app/models/model.joblib
-  # Person 3 can add MLflow/retraining env vars here:
-  # MLFLOW_TRACKING_URI: http://mlflow:5000
-  # RETRAIN_CRON: "0 2 * * *"
+  # Serve the Production model from the MLflow registry (falls back to MODEL_PATH if the
+  # registry is unreachable). Off by default; see MLOPS.md for reaching MLflow from kind:
+  # MLFLOW_TRACKING_URI: http://churnops-mlflow:5000
+  # MLFLOW_MODEL_NAME: churn-model
+  # MLFLOW_MODEL_STAGE: Production
 
 resources:
   requests:

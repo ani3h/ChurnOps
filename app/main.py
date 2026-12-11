@@ -8,7 +8,15 @@ Endpoints:
     POST /predict  churn probability for one customer (Telco column names)
     GET  /metrics  Prometheus metrics
 
-The model is loaded once at startup from the MODEL_PATH env var (default models/model.joblib).
+The model is loaded once at startup:
+
+1. from the MLflow Model Registry, when MLFLOW_TRACKING_URI is set: the version in stage
+   MLFLOW_MODEL_STAGE (default Production) of MLFLOW_MODEL_NAME (default churn-model);
+2. otherwise, or if the registry is unreachable / has no such version, from the MODEL_PATH file
+   (default models/model.joblib).
+
+The loaded version is exported as the ``churnops_model_version`` gauge (registry version number,
+0 for a local file) and ``churnops_model_info{source, model_name, version}``.
 """
 
 import hashlib
@@ -25,10 +33,12 @@ from prometheus_client import (
     CONTENT_TYPE_LATEST,
     CollectorRegistry,
     Counter,
+    Gauge,
     Histogram,
     generate_latest,
 )
 
+from app import registry
 from app.schemas import CustomerFeatures, HealthResponse, PredictionResponse
 
 logger = logging.getLogger("churnops.api")
@@ -80,6 +90,63 @@ class Metrics:
         )
         for label in CLASS_LABELS:  # export zeros from startup so rate() queries work
             self.predictions.labels(label)
+        self.model_version = Gauge(
+            "churnops_model_version",
+            "Registry version number of the loaded model (0 = local file or no model).",
+            registry=self.registry,
+        )
+        self.model_info = Gauge(
+            "churnops_model_info",
+            "Always 1; labels describe the loaded model (source: mlflow / local / none).",
+            ["source", "model_name", "version"],
+            registry=self.registry,
+        )
+
+    def set_model(self, source: str, model_name: str, version: str, number: float) -> None:
+        self.model_version.set(number)
+        self.model_info.clear()
+        self.model_info.labels(source, model_name, version).set(1)
+
+
+def load_model(metrics: Metrics) -> tuple[object | None, str | None]:
+    """Registry first (if configured), then the MODEL_PATH file. Returns (model, model_version)."""
+    config = registry.RegistryConfig.from_env()
+    if config is not None:
+        try:
+            model, version = registry.load_production_model(config)
+            model_version = f"{config.model_name}-v{version}"
+            metrics.set_model("mlflow", config.model_name, version, float(version))
+            logger.info(
+                "Loaded %s v%s (%s) from MLflow registry %s",
+                config.model_name,
+                version,
+                config.stage,
+                config.tracking_uri,
+            )
+            return model, model_version
+        except Exception as exc:
+            logger.warning(
+                "Could not load %s/%s from MLflow at %s (%s: %s); falling back to MODEL_PATH",
+                config.model_name,
+                config.stage,
+                config.tracking_uri,
+                type(exc).__name__,
+                exc,
+            )
+
+    path = get_model_path()
+    try:
+        model = joblib.load(path)
+        version = file_version(path)
+        metrics.set_model("local", path.name, version, 0)
+        logger.info("Loaded model %s (version %s)", path, version)
+        return model, version
+    except FileNotFoundError:
+        logger.error("Model file not found at %s; /predict will return 503", path)
+    except Exception:
+        logger.exception("Failed to load model from %s; /predict will return 503", path)
+    metrics.set_model("none", "", "", 0)
+    return None, None
 
 
 def create_app() -> FastAPI:
@@ -87,17 +154,7 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        app.state.model = None
-        app.state.model_version = None
-        path = get_model_path()
-        try:
-            app.state.model = joblib.load(path)
-            app.state.model_version = file_version(path)
-            logger.info("Loaded model %s (version %s)", path, app.state.model_version)
-        except FileNotFoundError:
-            logger.error("Model file not found at %s; /predict will return 503", path)
-        except Exception:
-            logger.exception("Failed to load model from %s; /predict will return 503", path)
+        app.state.model, app.state.model_version = load_model(metrics)
         yield
 
     app = FastAPI(title="ChurnOps", version="0.1.0", lifespan=lifespan)

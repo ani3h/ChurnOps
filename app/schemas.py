@@ -76,7 +76,9 @@ class CustomerFeatures(BaseModel):
 class PredictionResponse(BaseModel):
     churn_probability: float = Field(ge=0, le=1, description="P(customer churns)")
     churn: bool = Field(description="True if churn_probability >= 0.5")
-    model_version: str = Field(description="Short content hash of the loaded model file")
+    model_version: str = Field(
+        description="'<name>-v<N>' for a registry model, else a short hash of the model file"
+    )
 
 
 class HealthResponse(BaseModel):
