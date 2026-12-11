@@ -1,6 +1,6 @@
 # --- Project artifacts (never committed) ---
 /data/
-/models/
+/models/*
 /mlruns/
 
 # The models/ directory itself must exist in a fresh clone: the Dockerfile does

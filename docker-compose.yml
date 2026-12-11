@@ -1,0 +1,79 @@
+# Local MLOps services for ChurnOps.
+#
+#   docker compose up -d                          # MLflow tracking server + model registry
+#   docker compose --profile monitoring up -d     # + Prometheus and Grafana (no Kubernetes needed)
+#
+#   MLflow UI       http://localhost:5000
+#   Prometheus      http://localhost:9090   (monitoring profile)
+#   Grafana         http://localhost:3000   (monitoring profile, admin / admin)
+#
+# MLflow stores runs and the registry in SQLite and model artifacts on a named volume, and proxies
+# artifact up/downloads itself (--serve-artifacts), so clients only ever need HTTP access to :5000:
+# no shared filesystem, no S3. `docker compose down` keeps the data; `down -v` wipes it.
+#
+# Reaching MLflow from pods in the kind cluster: connect this container to kind's Docker network
+# (scripts/mlflow_up.sh does it) and use http://churnops-mlflow:5000 inside the cluster. MLflow 3
+# rejects Host headers it does not know (DNS-rebinding protection), which is why --allowed-hosts
+# lists that name explicitly.
+
+name: churnops
+
+services:
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v3.18.1 # keep in step with mlflow-skinny in requirements.txt
+    container_name: churnops-mlflow
+    command:
+      - mlflow
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --backend-store-uri=sqlite:////mlflow/mlflow.db
+      - --artifacts-destination=/mlflow/artifacts
+      - --serve-artifacts
+      - --allowed-hosts=localhost,localhost:5000,127.0.0.1,127.0.0.1:5000,churnops-mlflow,churnops-mlflow:5000,host.docker.internal,host.docker.internal:5000,mlflow,mlflow:5000
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow-data:/mlflow
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+  # ---- optional local monitoring stack (the Kubernetes equivalent is kube-prometheus-stack) ----
+  prometheus:
+    profiles: [monitoring]
+    image: prom/prometheus:v3.5.0
+    container_name: churnops-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --web.enable-lifecycle
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # the API runs on the host (uvicorn / docker run -p 8000)
+    restart: unless-stopped
+
+  grafana:
+    profiles: [monitoring]
+    image: grafana/grafana:12.1.1
+    container_name: churnops-grafana
+    depends_on: [prometheus]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin # local demo only
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/churnops-dashboard.json
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    restart: unless-stopped
+
+volumes:
+  mlflow-data:

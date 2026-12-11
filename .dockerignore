@@ -35,6 +35,8 @@ tests/
 helm/
 scripts/
 kind-config.yaml
+monitoring/
+docker-compose.yml
 
 # Editor / OS
 .DS_Store
