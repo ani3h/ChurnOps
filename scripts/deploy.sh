@@ -12,6 +12,9 @@
 # built or loaded locally, it is pulled by the cluster.
 #
 # Env overrides:  HELM_TIMEOUT (default 300s)
+#                 HELM_EXTRA_ARGS  extra flags appended to `helm upgrade`, e.g. to make the pods
+#                 load the Production model from MLflow (see MLOPS.md):
+#                   HELM_EXTRA_ARGS="--set env.MLFLOW_TRACKING_URI=http://churnops-mlflow:5000"
 set -euo pipefail
 
 CLUSTER_NAME="churnops"
@@ -123,6 +126,9 @@ HELM_ARGS=(
   --set service.nodePort="$NODE_PORT"
   --set-string podAnnotations.imageId="$IMAGE_ID"
 )
+# Word-split on purpose: HELM_EXTRA_ARGS holds several flags.
+# shellcheck disable=SC2206
+if [ -n "${HELM_EXTRA_ARGS:-}" ]; then HELM_ARGS+=(${HELM_EXTRA_ARGS}); fi
 
 # --wait blocks until pods are Ready. With no model the readiness probe can
 # never pass, so waiting would just burn the timeout and exit non-zero.

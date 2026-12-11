@@ -1,0 +1,173 @@
+name: Retrain
+
+# Scheduled retraining with an automated promotion gate.
+#
+#   fetch latest data -> train (log + register in MLflow) -> promotion gate
+#     -> promoted?  export Production model -> rebuild image -> helm rollout (scripts/deploy.sh)
+#     -> rejected?  candidate archived, Production and the running service untouched
+#
+# Runs on the self-hosted runner that also hosts the MLflow server and the kind cluster (the same
+# runner ci.yml's deploy job is written for), because a GitHub-hosted runner can reach neither.
+# Setup, the repository variables/secrets it reads and how data is provided: see MLOPS.md.
+
+on:
+  schedule:
+    - cron: "0 2 * * 1" # Mondays 02:00 UTC. Schedules only run from the default branch.
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Classifier to train
+        type: choice
+        options: [logreg, gbm]
+        default: logreg
+      margin:
+        description: Required ROC-AUC improvement over Production (blank = PROMOTION_MARGIN var or 0.005)
+        type: string
+        default: ""
+      data_url:
+        description: Override the training data URL for this run (blank = configured source)
+        type: string
+        default: ""
+      use_sample:
+        description: Train on synthetic data (pipeline demo only)
+        type: boolean
+        default: false
+      dry_run:
+        description: Run the gate without changing the registry or deploying
+        type: boolean
+        default: false
+      force_deploy:
+        description: Redeploy the current Production model even if nothing was promoted
+        type: boolean
+        default: false
+
+# Never run two retrains at once: they would race on the registry's Production stage.
+concurrency:
+  group: retrain
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  MLFLOW_TRACKING_URI: ${{ vars.MLFLOW_TRACKING_URI || 'http://localhost:5000' }}
+  MLFLOW_MODEL_NAME: churn-model
+  MLFLOW_EXPERIMENT_NAME: churnops
+  PROMOTION_MARGIN: ${{ inputs.margin || vars.PROMOTION_MARGIN || '0.005' }}
+  MLFLOW_DISABLE_AGENT_HINT: "1"
+
+jobs:
+  # ------------------------------------------------------------------ retrain + gate
+  retrain:
+    runs-on: ${{ fromJSON(vars.RETRAIN_RUNNER || '["self-hosted", "local-deploy"]') }}
+    outputs:
+      promoted: ${{ steps.gate.outputs.promoted }}
+      decision: ${{ steps.gate.outputs.decision }}
+      version: ${{ steps.gate.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12" # same interpreter + pinned deps as the serving image
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt && pip install --no-deps -e .
+
+      - name: Check MLflow is reachable
+        run: |
+          curl -sf --retry 5 --retry-delay 3 --retry-all-errors "$MLFLOW_TRACKING_URI/health" \
+            || { echo "::error::MLflow not reachable at $MLFLOW_TRACKING_URI (run scripts/mlflow_up.sh on the runner host)"; exit 1; }
+
+      - name: Fetch latest training data
+        id: data
+        env:
+          # use_sample on a manual run overrides every configured source.
+          DATA_PATH: ${{ !inputs.use_sample && vars.DATA_PATH || '' }}
+          DATA_URL: ${{ !inputs.use_sample && (inputs.data_url || secrets.DATA_URL || vars.DATA_URL) || '' }}
+          DATA_TOKEN: ${{ secrets.DATA_TOKEN }}
+          DATA_RELEASE_TAG: ${{ !inputs.use_sample && vars.DATA_RELEASE_TAG || '' }}
+          DATA_SHA256: ${{ !inputs.use_sample && vars.DATA_SHA256 || '' }}
+          USE_SAMPLE: ${{ (inputs.use_sample || vars.USE_SAMPLE_DATA == 'true') && 'true' || 'false' }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/fetch_data.sh
+
+      - name: Train candidate (logged and registered in MLflow)
+        env:
+          CHURNOPS_DATA_SOURCE: ${{ steps.data.outputs.data_source }}
+        run: |
+          python -m churn.train --data data/telco_churn.csv --out models/ \
+            --model "${{ inputs.model || vars.RETRAIN_MODEL || 'logreg' }}"
+
+      - name: Promotion gate
+        id: gate
+        run: |
+          set +e
+          python -m churn.promote --candidate-file models/candidate.json \
+            ${{ inputs.dry_run && '--dry-run' || '' }}
+          code=$?
+          set -e
+          case "$code" in
+            0) echo "::notice title=Promotion gate::candidate promoted to Production" ;;
+            2) echo "::notice title=Promotion gate::candidate rejected and archived; Production unchanged" ;;
+            *) echo "::error title=Promotion gate::gate failed (exit $code)"; exit "$code" ;;
+          esac
+
+      - name: Upload training artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: retrain-${{ github.run_number }}
+          path: |
+            models/metrics.json
+            models/candidate.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # ------------------------------------------------------------------ redeploy
+  # Reuses the existing deployment path: scripts/deploy.sh builds the image with the model baked
+  # in, loads it into kind and runs `helm upgrade` (the imageId annotation forces the rollout).
+  deploy:
+    needs: retrain
+    if: needs.retrain.outputs.promoted == 'true' || inputs.force_deploy
+    runs-on: ${{ fromJSON(vars.RETRAIN_RUNNER || '["self-hosted", "local-deploy"]') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt && pip install --no-deps -e .
+
+      # Bake the registry's Production model into the image as the MODEL_PATH fallback, so the
+      # image serves the right model even if the pods cannot reach MLflow.
+      - name: Export Production model from the registry
+        id: export
+        run: |
+          python -m churn.export_model --out models/model.joblib
+          echo "version=$(python -c "import json; print(json.load(open('models/registry.json'))['version'])")" >> "$GITHUB_OUTPUT"
+
+      - name: Rebuild image and roll out
+        env:
+          # When set, pods load Production from MLflow at startup (baked file is the fallback).
+          HELM_EXTRA_ARGS: >-
+            ${{ vars.MLFLOW_TRACKING_URI_IN_CLUSTER
+                && format('--set env.MLFLOW_TRACKING_URI={0}', vars.MLFLOW_TRACKING_URI_IN_CLUSTER)
+                || '' }}
+        run: bash scripts/deploy.sh "churnops:model-v${{ steps.export.outputs.version }}"
+
+      - name: Smoke test
+        run: |
+          curl -sf http://localhost:30080/health | tee /tmp/health.json
+          echo
+          {
+            echo "### Deployed churn-model v${{ steps.export.outputs.version }}"
+            echo '```json'
+            cat /tmp/health.json
+            echo
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
