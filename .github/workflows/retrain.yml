@@ -65,9 +65,9 @@ jobs:
       decision: ${{ steps.gate.outputs.decision }}
       version: ${{ steps.gate.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12" # same interpreter + pinned deps as the serving image
           cache: pip
@@ -114,9 +114,14 @@ jobs:
             *) echo "::error title=Promotion gate::gate failed (exit $code)"; exit "$code" ;;
           esac
 
+      # Nice-to-have copy of the metrics on the run page. On a self-hosted runner with a slow or
+      # filtered connection to GitHub's artifact storage the upload can stall; that must not fail
+      # the run (or block the deploy job) after the gate has already decided.
       - name: Upload training artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v7
         with:
           name: retrain-${{ github.run_number }}
           path: |
@@ -133,9 +138,9 @@ jobs:
     if: needs.retrain.outputs.promoted == 'true' || inputs.force_deploy
     runs-on: ${{ fromJSON(vars.RETRAIN_RUNNER || '["self-hosted", "local-deploy"]') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
