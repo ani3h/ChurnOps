@@ -69,6 +69,7 @@ flowchart LR
     promote --> export[export Production model]
     export --> redeploy["deploy.sh: rebuild image,<br/>helm upgrade -> rollout"]
     redeploy --> serve["pods load Production<br/>model_version gauge = N"]
+```
 
 ## Repository layout
 
